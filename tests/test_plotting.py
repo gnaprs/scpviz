@@ -2460,6 +2460,17 @@ def test_mark_volcano_return_texts():
     assert texts is not None, "mark_volcano with return_texts should return some texts"
     plt.close(fig)
 
+def test_mark_volcano_category_legend_resets_after_clear():
+    df = mock_volcano_df()
+    fig, ax = plt.subplots()
+    scplt.plot_volcano(ax, de_data=df, no_marks=True)
+    scplt.mark_volcano(ax, df, label=["G1"], category="top up")
+    ax.clear()
+    scplt.plot_volcano(ax, de_data=df, no_marks=True)
+    scplt.mark_volcano(ax, df, label=["G1"], category="top down")
+    assert [t.get_text() for t in ax.get_legend().get_texts()] == ["top down"]
+    plt.close(fig)
+
 def test_mark_volcano_by_significance_highlights_points():
     df = mock_volcano_df()
     fig, ax = plt.subplots()

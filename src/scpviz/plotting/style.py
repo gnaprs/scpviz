@@ -194,9 +194,12 @@ def _update_mark_legend(ax: "plt.Axes", category: str, color: str, loc: str) -> 
     """Add/replace a ``category`` entry in a single marks legend on ``ax``.
 
     Repeated calls on the same axis merge into one legend. Any pre-existing
-    legend (e.g. from ``plot_rankquant``) is kept as a separate artist.
+    legend (e.g. from ``plot_rankquant``) is kept as a separate artist. The registry is
+    reset when its legend is no longer on the axis (e.g. after ``ax.clear()``).
     """
     reg = getattr(ax, "_scpviz_mark_legend", None)
+    if reg is not None and reg["legend"] is not None and reg["legend"] not in ax.get_children():
+        reg = None
     if reg is None:
         reg = ax._scpviz_mark_legend = {"entries": {}, "legend": None}
     reg["entries"][category] = color
