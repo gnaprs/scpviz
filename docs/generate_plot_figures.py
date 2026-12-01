@@ -27,6 +27,7 @@ Also writes ``plot_pca_mapping.png`` (bulk tuple-key mapping) and PCA-GSEA figur
 ``plot_pca_gsea_pathway_vectors.png``, ``plot_pca_gsea_bubble.png``, ``plot_pca_gsea_heatmap.png``.
 Also writes hatch examples ``plot_pca_hatch.png``, ``plot_pca_hatch_marker.png``,
 ``plot_pca_mapping_hatch.png``, ``plot_umap_hatch.png`` and (single-cell only) ``plot_umap_mapping_hatch.png``.
+Also writes ``plot_volcano_outline.png`` (``text_style="outline"`` labels) alongside ``plot_volcano.png``.
 Also writes ``plot_grouped_heatmap.png``, ``plot_grouped_heatmap_spacing.png``,
 ``plot_clustered_heatmap.png``, ``plot_clustered_heatmap_spacing.png``,
 ``plot_clustered_heatmap_de.png`` (DE hits via ``stats_key`` after volcano), and
@@ -994,6 +995,10 @@ def main(*, skip_umap: bool = False) -> None:
         ax, pdata_norm, values=comparison_values, return_df=True
     )
     save_current_fig("plot_volcano")
+
+    fig, ax = plt.subplots(figsize=(4, 4))
+    scplt.plot_volcano(ax, pdata_norm, values=comparison_values, text_style="outline")
+    save_current_fig("plot_volcano_outline")
 
     # Clustered heatmap of DE hits (top 40 by |score| for a readable docs figure)
     de_key = None

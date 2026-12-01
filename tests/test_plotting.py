@@ -2486,6 +2486,24 @@ def test_plot_volcano_with_label_list():
     assert any(g in texts for g in ["G1", "G2"]), "❌ Gene labels should appear on volcano plot"
     plt.close(fig)
 
+@pytest.mark.parametrize("func", ["plot_volcano", "plot_volcano_adata"])
+def test_plot_volcano_text_style(func):
+    df = mock_volcano_df()
+    plot = getattr(scplt, func)
+    for style, boxed in [("box", True), ("outline", False)]:
+        fig, ax = plt.subplots()
+        plot(ax, de_data=df, label=["G1"], text_style=style)
+        txt = [t for t in ax.texts if t.get_text() == "G1"][0]
+        assert (txt.get_bbox_patch() is not None) == boxed
+        if boxed:
+            assert txt.get_bbox_patch().get_alpha() == 0.6  # original semi-transparent box
+        assert txt.get_path_effects(), "label keeps its white outline"
+        plt.close(fig)
+    fig, ax = plt.subplots()
+    with pytest.raises(ValueError, match="text_style"):
+        plot(ax, de_data=df, label=["G1"], text_style="bogus")
+    plt.close(fig)
+
 def test_plot_volcano_invalid_p_col():
     df = mock_volcano_df()
     fig, ax = plt.subplots()

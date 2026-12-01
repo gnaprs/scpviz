@@ -88,7 +88,7 @@ def plot_volcano(ax: "plt.Axes", pdata: pAnnData | None = None, values: Any = No
                  pval: float | None = None,
                  fontsize=8, no_marks=False, classes=None, de_data=None, stats_key: str | None = None,
                  return_df=False,
-                 group_annot=True, group_annot_kwargs=None, group1_kwargs=None, group2_kwargs=None, up_kwargs=None, down_kwargs=None, **kwargs: Any) -> Any:
+                 group_annot=True, group_annot_kwargs=None, group1_kwargs=None, group2_kwargs=None, up_kwargs=None, down_kwargs=None, text_style: str = "box", **kwargs: Any) -> Any:
     """
     Plot a volcano plot of differential expression results.
 
@@ -140,6 +140,9 @@ def plot_volcano(ax: "plt.Axes", pdata: pAnnData | None = None, values: Any = No
         equal_var (bool): Passed to ``pdata.de()`` for Student vs Welch t-test.
         linewidth (float): Line width for threshold lines. Default is 0.5.
         fontsize (int): Font size for feature labels. Default is 8.
+        text_style (str): Look of the automatic feature labels. `"box"` (default): black text in a rounded
+            white box; `"outline"`: black text with a white outline only. Same options as
+            :func:`mark_volcano`. Ignored when `no_marks=True` suppresses labels or `label` is empty.
         no_marks (bool): If True, suppress coloring of significant points and
             plot all points in grey. Default is False.
         classes (str, optional): Sample class column to use for group comparison.
@@ -247,6 +250,15 @@ def plot_volcano(ax: "plt.Axes", pdata: pAnnData | None = None, values: Any = No
             scplt.add_volcano_legend(ax)
             plt.show()
             ```
+        Outlined labels instead of the default boxed ones (`text_style="box"`):
+            ```python
+            fig, ax = plt.subplots(figsize=(4, 4))
+            ax = scplt.plot_volcano(ax, pdata_norm, values=values, text_style="outline")
+            plt.show()
+            ```
+
+        ![Plot volcano outlined labels](../../assets/plots/plot_volcano_outline.png)
+
         To tweak styling:
 
             Move positions up/down and tweak styling (same ``pos`` keys work for
@@ -474,12 +486,12 @@ def plot_volcano(ax: "plt.Axes", pdata: pAnnData | None = None, values: Any = No
         texts = []
         for i in range(len(label_df)):
             gene = label_df.iloc[i].get('Genes', label_df.index[i])
-            txt = plt.text(label_df.iloc[i]['log2fc'],
+            txt = ax.text(label_df.iloc[i]['log2fc'],
                            label_df.iloc[i][log10_col],
                            s=gene,
                            fontsize=fontsize,
-                           bbox=dict(facecolor='white', edgecolor='black', boxstyle='round', alpha=0.6))
-            txt.set_path_effects([PathEffects.withStroke(linewidth=3, foreground='w')])
+                           color='black')
+            _apply_text_style(txt, 'black', text_style, box_alpha=0.6)
             texts.append(txt)
         
         adjust_text(texts, expand=(2, 2), arrowprops=dict(arrowstyle='->', color='k', zorder=5))
@@ -614,7 +626,7 @@ def plot_volcano_adata(ax: "plt.Axes", adata: Any = None, values: Any = None, cl
     alpha=0.5, color=None, linewidth=0.5, threshold=0.05, log2fc=1.0, p_col: str | None = None,
     correct_fdr: bool = False, equal_var: bool = True, pval: float | None = None,
     no_marks=False,
-    return_df=False, **kwargs
+    return_df=False, text_style: str = "box", **kwargs
 ) -> Any:
     """
     Volcano plot for AnnData with the *same API behavior* as pdata.plot_volcano.
@@ -635,6 +647,7 @@ def plot_volcano_adata(ax: "plt.Axes", adata: Any = None, values: Any = None, cl
             and the y-axis use adjusted p-values by default. See :func:`plot_volcano`.
         p_col (str or None): ``'p_value'`` or ``'adj_p_value'``. Default ``None`` auto-selects
             from ``correct_fdr``. Other arguments mirror :func:`plot_volcano` / ``de_adata``.
+        text_style (str): `"box"` (default) or `"outline"` look of the automatic feature labels; see :func:`plot_volcano`.
         pval (float, optional): Deprecated alias for ``threshold``.
 
     Example:
@@ -808,9 +821,9 @@ def plot_volcano_adata(ax: "plt.Axes", adata: Any = None, values: Any = None, cl
                 row['log2fc'], row[log10_col],
                 s=text_val,
                 fontsize=fontsize,
-                bbox=dict(facecolor='white', edgecolor='black', boxstyle='round', alpha=0.6)
+                color='black'
             )
-            txt.set_path_effects([PathEffects.withStroke(linewidth=3, foreground='w')])
+            _apply_text_style(txt, 'black', text_style, box_alpha=0.6)
             texts.append(txt)
 
         adjust_text(texts, expand=(2, 2),

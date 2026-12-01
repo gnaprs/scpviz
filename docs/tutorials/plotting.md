@@ -1170,6 +1170,18 @@ ax, volcano_df = scplt.plot_volcano(ax, pdata_norm, values=values, return_df=Tru
 plt.show()
 ```
 
+The top hits are labelled automatically (`label=5` per direction). `text_style` sets their look, with the same two options as the mark functions below: `"box"` (default; black text in a rounded, semi-transparent white box) or `"outline"` (black text with a white outline). `plot_volcano_adata` takes it too:
+
+```python
+fig, ax = plt.subplots(figsize=(4, 4))
+ax = scplt.plot_volcano(ax, pdata_norm, values=values, text_style="outline")  # or "box"
+plt.show()
+```
+
+| `text_style="box"` | `text_style="outline"` |
+|---|---|
+| ![Plot volcano boxed labels](../assets/plots/plot_volcano.png) | ![Plot volcano outlined labels](../assets/plots/plot_volcano_outline.png) |
+
 ### Highlighting proteins { #volcano-mark }
 
 [`mark_volcano` API ↗](../reference/plotting.md#src.scpviz.plotting.mark_volcano) · [`mark_volcano_by_significance` API ↗](../reference/plotting.md#src.scpviz.plotting.mark_volcano_by_significance) · [`adjust_and_outline_texts` API ↗](../reference/plotting.md#src.scpviz.plotting.adjust_and_outline_texts)

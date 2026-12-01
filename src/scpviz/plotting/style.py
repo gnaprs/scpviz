@@ -179,14 +179,14 @@ def get_color(resource_type: str, n: int | None = None) -> Any:
     else:
         raise ValueError("Invalid resource_type. Options are 'colors', 'cmap', and 'palette'")
 
-def _apply_text_style(txt: Any, color: str, text_style: str) -> None:
-    """Style a mark label: ``"outline"`` (white stroke) or ``"box"`` (rounded white box + stroke)."""
+def _apply_text_style(txt: Any, color: str, text_style: str, box_alpha: float = 1.0) -> None:
+    """Style a mark label: ``"outline"`` (white stroke) or ``"box"`` (rounded white box with opacity ``box_alpha`` + stroke)."""
     if text_style not in ("outline", "box"):
         raise ValueError(
             f"{format_log_prefix('error')} text_style must be 'outline' or 'box', got {text_style!r}."
         )
     if text_style == "box":
-        txt.set_bbox(dict(facecolor="white", edgecolor=color, boxstyle="round"))
+        txt.set_bbox(dict(facecolor="white", edgecolor=color, boxstyle="round", alpha=box_alpha))
     txt.set_path_effects([PathEffects.withStroke(linewidth=3, foreground="w")])
 
 
