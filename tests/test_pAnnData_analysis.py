@@ -505,6 +505,136 @@ def test_de_correct_fdr_adds_adjusted_columns(pdata):
         correct_fdr=False,
     ).columns
 
+def test_de_min_valid_fraction_only_affects_fdr(pdata):
+    values = [{"cellline": "BE"}, {"cellline": "AS"}]
+    raw = pdata.de(values=values, correct_fdr=False)
+    strict = pdata.de(values=values, correct_fdr=True, min_valid_fraction=1.0)
+    lax = pdata.de(values=values, correct_fdr=True, min_valid_fraction=0.0)
+    # raw p-values are identical regardless of the filter
+    assert strict["p_value"].reindex(raw.index).equals(raw["p_value"])
+    # stricter filter can only reduce the number of adjusted p-values
+    assert strict["adj_p_value"].notna().sum() <= lax["adj_p_value"].notna().sum()
+
+def test_de_zeros_treated_as_missing(pdata, capsys):
+    values = [{"cellline": "BE"}, {"cellline": "AS"}]
+    p = pdata.copy()
+    mask = (p.prot.obs["cellline"] == "BE").to_numpy()
+    X = p.prot.X.toarray() if scipy.sparse.issparse(p.prot.X) else np.asarray(p.prot.X, dtype=float).copy()
+    X[np.where(mask)[0][0], 0] = 0.0
+    p.prot.X = X
+    df = p.de(values=values)
+    assert "zero value(s)" in capsys.readouterr().out
+    first = p.prot.var_names[0]
+    assert np.isfinite(df.loc[first, "log2fc"]) or np.isnan(df.loc[first, "log2fc"])
+
+def test_pairwise_log2fc_log_layer_is_difference():
+    a, b = np.array([[3.0, 5.0], [3.0, 5.0]]), np.array([[1.0, 5.0], [1.0, 5.0]])
+    np.testing.assert_allclose(utils.pairwise_log2fc(a, b, data_is_log=True), [2.0, 0.0])
+    # log10 layer: a difference of 1 in log10 units is log2(10) in log2 units
+    np.testing.assert_allclose(
+        utils.pairwise_log2fc(np.array([[2.0]]), np.array([[1.0]]), data_is_log=True, log_base=10.0), [np.log2(10)]
+    )
+    # linear data keeps the ratio definition
+    np.testing.assert_allclose(utils.pairwise_log2fc(np.array([[8.0]]), np.array([[2.0]])), [2.0])
+
+def _log_adata(g1, g2):
+    """Two-group AnnData (1 feature) holding the given log-scale values."""
+    from anndata import AnnData
+    X = np.array([g1 + g2], dtype=float).T
+    obs = pd.DataFrame({"g": ["A"] * len(g1) + ["B"] * len(g2)})
+    return AnnData(X=X, obs=obs)
+
+def test_de_adata_pairwise_median_log_layer_matches_mean():
+    ad_ = _log_adata([10.0, 12.0, 14.0], [8.0, 10.0, 12.0])  # A = B + 2 in log2 units
+    values = [{"g": "A"}, {"g": "B"}]
+    pw = utils.de_adata(ad_, values=values, data_is_log=True, fold_change_mode="pairwise_median")
+    mean = utils.de_adata(ad_, values=values, data_is_log=True, fold_change_mode="mean")
+    assert pw["log2fc"].iloc[0] == pytest.approx(2.0)
+    assert mean["log2fc"].iloc[0] == pytest.approx(2.0)
+
+def test_de_adata_log_layer_zero_centered_mean_is_comparable():
+    # centered log data: a group mean of exactly 0 is a real value, not "not comparable"
+    ad_ = _log_adata([-2.0, -1.0, 1.0, 2.0], [-3.0, -2.0, 0.5, 1.5])
+    df = utils.de_adata(ad_, values=[{"g": "A"}, {"g": "B"}], data_is_log=True)
+    assert df["log2fc"].iloc[0] == pytest.approx(0.0 - (-3.0 - 2.0 + 0.5 + 1.5) / 4)
+    assert df["significance"].iloc[0] != "not comparable"
+
+def test_run_two_group_test_ignores_nan():
+    from scipy.stats import mannwhitneyu, wilcoxon
+    x1, x2 = np.array([1.0, 2.0, 3.0, np.nan, 5.0]), np.array([6.0, 7.0, 8.0, 9.0, 10.0])
+    p, _ = utils.run_two_group_test(x1, x2, "mannwhitneyu")
+    assert p == pytest.approx(mannwhitneyu(x1[~np.isnan(x1)], x2, alternative="two-sided").pvalue)
+    assert np.isfinite(utils.run_two_group_test(x1, x2, "ttest")[0])
+    # wilcoxon is paired: the pair with a NaN is dropped, other pairs stay aligned
+    w1, w2 = np.array([1.0, 2.0, 3.0, 4.0, np.nan]), np.array([2.0, 4.0, 5.0, 9.0, 1.0])
+    p, _ = utils.run_two_group_test(w1, w2, "wilcoxon")
+    assert p == pytest.approx(wilcoxon(w1[:4], w2[:4]).pvalue)
+    # unequal group sizes cannot be paired
+    assert np.isnan(utils.run_two_group_test(w1, w2[:4], "wilcoxon")[0])
+
+@pytest.mark.parametrize("method", ["mannwhitneyu", "wilcoxon"])
+def test_de_rank_tests_survive_masked_zero(pdata, method):
+    values = [{"cellline": "BE"}, {"cellline": "AS"}]
+    base = pdata.de(values=values, method=method)
+    first = base.index[base["p_value"].notna()][0]
+    p = pdata.copy()
+    mask = (p.prot.obs["cellline"] == "BE").to_numpy()
+    X = p.prot.X.toarray() if scipy.sparse.issparse(p.prot.X) else np.asarray(p.prot.X, dtype=float).copy()
+    X[np.where(mask)[0][0], p.prot.var_names.get_loc(first)] = 0.0  # becomes NaN after masking
+    p.prot.X = X
+    df = p.de(values=values, method=method)
+    assert np.isfinite(df.loc[first, "p_value"])  # a masked zero must not turn the p-value into NaN
+
+def test_de_pairwise_median_log_layer_is_median_difference(pdata):
+    p = pdata.copy()
+    p.log_transform(set_X=False)
+    values = [{"cellline": "BE"}, {"cellline": "AS"}]
+    pw = p.de(values=values, layer="X_log2", fold_change_mode="pairwise_median")["log2fc"]
+    L = np.asarray(utils.get_adata_layer(p.prot, "X_log2"), dtype=float)
+    be = (p.prot.obs["cellline"] == "BE").to_numpy()
+    as_ = (p.prot.obs["cellline"] == "AS").to_numpy()
+    n_checked = 0
+    for name in pw.index[pw.notna()][:20]:
+        j = p.prot.var_names.get_loc(name)  # de() may reorder rows
+        a, b = L[be, j], L[as_, j]
+        assert pw[name] == pytest.approx(np.median(a[:, None] - b[None, :]))  # not log2(a/b) of log values
+        n_checked += 1
+    assert n_checked > 0
+
+def test_de_pep_pairwise_median_log_layer_tracks_mean(pdata):
+    p = pdata.copy()
+    p.log_transform(on="protein", set_X=False)
+    p.log_transform(on="peptide", set_X=False)
+    values = [{"cellline": "BE"}, {"cellline": "AS"}]
+    mean = p.de(values=values, layer="X_log2", fold_change_mode="mean")["log2fc"]
+    pw = p.de(values=values, layer="X_log2", fold_change_mode="pep_pairwise_median")["log2fc"]
+    ok = mean.notna() & pw.notna()
+    assert ok.sum() > 5
+    assert np.corrcoef(mean[ok], pw[ok])[0, 1] > 0.5
+
+def test_de_and_de_adata_limma_agree(pdata):
+    p = pdata.copy()
+    p.log_transform(set_X=False)
+    values = [{"cellline": "BE"}, {"cellline": "AS"}]
+    a = p.de(values=values, layer="X_log2", method="limma")
+    b = utils.de_adata(p.prot, values=values, layer="X_log2", method="limma", data_is_log=True)
+    b = b.reindex(a.index)  # de() may reorder rows
+    pd.testing.assert_series_equal(a["log2fc"], b["log2fc"], check_names=False)
+    np.testing.assert_allclose(a["p_value"], b["p_value"], equal_nan=True)
+    assert (a["significance"].astype(str) == b["significance"].astype(str)).all()
+
+def test_get_log_info_warns_on_missing_or_modified_provenance(pdata, capsys):
+    p = pdata.copy()
+    p.log_transform(set_X=False)
+    assert utils.get_log_info(p.prot, "X_log2", True)[1:] == (2.0, 1.0)
+    assert "[WARN]" not in capsys.readouterr().out
+    p.prot.layers["X_log2_shifted"] = np.asarray(utils.get_adata_layer(p.prot, "X_log2")) - 1.0  # no provenance record
+    utils.get_log_info(p.prot, "X_log2_shifted", True)
+    assert "No log_transform record" in capsys.readouterr().out
+    utils.update_layer_provenance(p.prot, "X_log2_shifted", "normalize", input_layer="X_log2")
+    utils.get_log_info(p.prot, "X_log2_shifted", True)
+    assert "modified after log_transform" in capsys.readouterr().out
+
 def test_de_deprecated_pval_alias(pdata, capsys):
     values = [{"cellline": "BE"}, {"cellline": "AS"}]
     df_threshold = pdata.de(values=values, threshold=0.05)
