@@ -74,6 +74,8 @@ def get_log_info(adata: Any, layer: str, layer_is_log: bool) -> tuple[str, float
     Read the log base and pseudocount of a log-transformed layer from its provenance.
 
     Walks ``adata.uns['layer_provenance']`` from ``layer`` back to the ``log_transform`` record.
+    Prints a warning when no record is found (defaults assumed) or when other operations were
+    applied after ``log_transform`` (zero detection in :func:`mask_zeros_as_nan` may then miss values).
 
     Args:
         adata (anndata.AnnData): Data holding the layer provenance.
@@ -88,6 +90,7 @@ def get_log_info(adata: Any, layer: str, layer_is_log: bool) -> tuple[str, float
     from scpviz.utils.data import resolve_input_layer
 
     rec: dict[str, Any] = {}
+    ops_after_log: list[str] = []
     if layer_is_log:
         reg = adata.uns.get("layer_provenance", {})
         cur = resolve_input_layer(adata, layer)
@@ -97,7 +100,19 @@ def get_log_info(adata: Any, layer: str, layer_is_log: bool) -> tuple[str, float
             if reg[cur].get("op") == "log_transform":
                 rec = reg[cur]
                 break
+            ops_after_log.append(str(reg[cur].get("op", "?")))
             cur = reg[cur].get("input_layer", "")
+        if not rec:
+            print(
+                f"{format_log_prefix('warn')} No log_transform record found for layer {layer!r}; "
+                "assuming log base 2 and pseudocount 1 to detect zeros (missing values)."
+            )
+        elif ops_after_log:
+            print(
+                f"{format_log_prefix('warn')} Layer {layer!r} was modified after log_transform "
+                f"({' -> '.join(reversed(ops_after_log))}); zeros (missing values) may no longer be "
+                "detected exactly, so some missing values can be treated as real values."
+            )
     base_label = str(rec.get("base", "2"))
     log_base = np.e if base_label == "e" else float(base_label)
     return base_label, log_base, rec.get("pseudocount", 1.0)
@@ -132,7 +147,46 @@ def exclude_sparse_pvalues(
     n_excluded = int((sparse_mask & ~np.isnan(pvals_arr)).sum())
     return np.where(sparse_mask, np.nan, pvals_arr), n_excluded
 
-def pairwise_log2fc(data1: np.ndarray, data2: np.ndarray) -> np.ndarray:
+def run_two_group_test(
+    x1: np.ndarray, x2: np.ndarray, method: str, equal_var: bool = True
+) -> tuple[float, float]:
+    """
+    Run one two-group test on a single feature, ignoring NaN (missing) values.
+
+    ``'ttest'`` omits NaNs per group. ``'mannwhitneyu'`` drops NaNs per group before testing.
+    ``'wilcoxon'`` is paired, so a pair is dropped when either value is NaN; unequal group
+    sizes cannot be paired and give NaN.
+
+    Args:
+        x1 (numpy.ndarray): Values of one feature in group 1, shape ``(n1,)``.
+        x2 (numpy.ndarray): Values of one feature in group 2, shape ``(n2,)``.
+        method (str): ``'ttest'``, ``'mannwhitneyu'`` or ``'wilcoxon'``.
+        equal_var (bool): Passed to :func:`scipy.stats.ttest_ind` for ``'ttest'``.
+
+    Returns:
+        tuple: ``(p_value, statistic)``; ``(nan, nan)`` when the test cannot be run
+        (all-NaN or too-small groups).
+    """
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")  # all-NaN / tiny groups give NaN p-values
+            if method == 'ttest':
+                res = ttest_ind(x1, x2, equal_var=equal_var, nan_policy='omit')
+            elif method == 'mannwhitneyu':
+                res = mannwhitneyu(x1[~np.isnan(x1)], x2[~np.isnan(x2)], alternative='two-sided')
+            else:  # wilcoxon
+                ok = ~np.isnan(x1) & ~np.isnan(x2) if len(x1) == len(x2) else np.zeros(len(x1), bool)
+                res = wilcoxon(x1[ok], x2[ok])
+        return res.pvalue, res.statistic
+    except Exception:
+        return np.nan, np.nan
+
+def pairwise_log2fc(
+    data1: np.ndarray,
+    data2: np.ndarray,
+    data_is_log: bool = False,
+    log_base: float = 2.0,
+) -> np.ndarray:
     """
     Compute pairwise median log2 fold change (log2FC) between two groups.
 
@@ -145,6 +199,10 @@ def pairwise_log2fc(data1: np.ndarray, data2: np.ndarray) -> np.ndarray:
             containing abundance values for group 1.
         data2 (numpy.ndarray): Array of shape `(n_samples_group2, n_features)`
             containing abundance values for group 2.
+        data_is_log (bool): If True, the data are already log-transformed, so each pairwise
+            fold change is the difference of the two values, converted to log2 units
+            (a ratio of log values is not a fold change). Default False (linear data).
+        log_base (float): Log base of the data when ``data_is_log``. Default 2.0.
 
     Returns:
         median_log2fc (numpy.ndarray): Array of shape `(n_features,)` containing
@@ -161,7 +219,10 @@ def pairwise_log2fc(data1: np.ndarray, data2: np.ndarray) -> np.ndarray:
     # data2[None, :, :] has shape (1, n2, n_features)
     # The result is an array of shape (n1, n2, n_features)
     with np.errstate(divide='ignore', invalid='ignore'):
-        pairwise_ratios = np.log2(data1[:, None, :] / data2[None, :, :])  # (n1, n2, features)
+        if data_is_log:
+            pairwise_ratios = (data1[:, None, :] - data2[None, :, :]) * np.log2(log_base)  # (n1, n2, features)
+        else:
+            pairwise_ratios = np.log2(data1[:, None, :] / data2[None, :, :])  # (n1, n2, features)
         pairwise_flat = pairwise_ratios.reshape(-1, data1.shape[1])
 
     # Identify columns that are entirely NaN
@@ -334,32 +395,32 @@ def de_adata(
             warnings.simplefilter("ignore", RuntimeWarning)
             m1 = np.nanmean(data1, axis=0)
             m2 = np.nanmean(data2, axis=0)
-            mask_invalid = (m1 == 0) | (m2 == 0) | np.isnan(m1) | np.isnan(m2)
+            mask_invalid = np.isnan(m1) | np.isnan(m2)
             if data_is_log:  # difference of log-scale means (as pdata.de), converted to log2 units
                 log2fc_vals = (m1 - m2) * np.log2(log_base)
             else:
+                mask_invalid |= (m1 == 0) | (m2 == 0)
                 log2fc_vals = np.log2(m1 / m2)
             log2fc_vals[mask_invalid] = np.nan
 
     elif fold_change_mode == 'pairwise_median':
-        mask_invalid = ( # Detect invalid features (any 0 or NaN in either group)
-            np.any((data1 == 0) | np.isnan(data1), axis=0) |
-            np.any((data2 == 0) | np.isnan(data2), axis=0)
-        )
+        mask_invalid = np.any(np.isnan(data1), axis=0) | np.any(np.isnan(data2), axis=0)
+        if not data_is_log:  # on a log layer 0 is a real value; true zeros are already NaN
+            mask_invalid |= np.any(data1 == 0, axis=0) | np.any(data2 == 0, axis=0)
         # Compute median pairwise log2FC
-        log2fc_vals = pairwise_log2fc(data1, data2)
+        log2fc_vals = pairwise_log2fc(data1, data2, data_is_log, log_base)
         log2fc_vals[mask_invalid] = np.nan # Mark invalid features as NaN
         n_invalid = np.sum(mask_invalid)
         if n_invalid > 0:
             print(f"{format_log_prefix('info',2)} {n_invalid} proteins were not comparable (zero or NaN mean in one group).")
 
     else:
-        raise ValueError(f"Unsupported fold_change_mode '{fold_change_mode}'")
+        raise ValueError(f"{format_log_prefix('error')} Unsupported fold_change_mode '{fold_change_mode}'")
 
     # statistical test
 
     if method not in {"ttest", "mannwhitneyu", "wilcoxon", "limma"}:
-        raise ValueError(f"Unsupported method '{method}'")
+        raise ValueError(f"{format_log_prefix('error')} Unsupported method '{method}'")
 
     if method == "limma":
         if not data_is_log:
@@ -367,29 +428,12 @@ def de_adata(
         if fold_change_mode != "mean":
             raise ValueError(f"{format_log_prefix('error')} method='limma' requires fold_change_mode='mean' (log2fc is the modeled group difference).")
         lim = _moderated_two_group_test(data1, data2)
-        pvals, stats = lim["p_value"], lim["t"]
-        log2fc_vals = lim["beta"] * np.log2(log_base)  # modeled group difference, in log2 units
+        pvals, stats = lim["p_value"], lim["t"]  # log2fc stays the group mean difference (== limma beta)
         _print_limma_summary(lim)
     else:
-        pvals = []
-        stats = []
-        for i in range(X.shape[1]):
-            x1, x2 = data1[:, i], data2[:, i]
-
-            try:
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore")  # all-NaN / tiny groups give NaN p-values
-                    if method == 'ttest':
-                        res = ttest_ind(x1, x2, equal_var=equal_var, nan_policy='omit')
-                    elif method == 'mannwhitneyu':
-                        res = mannwhitneyu(x1, x2, alternative='two-sided')
-                    elif method == 'wilcoxon':
-                        res = wilcoxon(x1, x2)
-                pvals.append(res.pvalue)
-                stats.append(res.statistic)
-            except Exception:
-                pvals.append(np.nan)
-                stats.append(np.nan)
+        results = [run_two_group_test(data1[:, i], data2[:, i], method, equal_var) for i in range(X.shape[1])]
+        pvals = [r[0] for r in results]
+        stats = [r[1] for r in results]
 
     pvals = np.array(pvals)
 

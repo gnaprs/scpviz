@@ -17,7 +17,7 @@ def print_limma_summary(lim: dict[str, Any]) -> None:
     """Print the shared limma prior (and any zero variances) once per DE run.
 
     Args:
-        lim: Result of :func:`scpviz.utils.moderated_two_group_test`.
+        lim: Result of :func:`scpviz.utils.limma.moderated_two_group_test`.
     """
     n_zero = int(np.sum(lim["s2"] == 0))
     print(

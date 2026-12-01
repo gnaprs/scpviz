@@ -15,7 +15,7 @@ from scpviz.utils.de_reporting import (
     print_limma_summary,
 )
 from scpviz.utils.limma import moderated_two_group_test
-from scpviz.utils.stats import bh_adjust_pvalues, exclude_sparse_pvalues, get_log_info, mask_zeros_as_nan
+from scpviz.utils.stats import bh_adjust_pvalues, exclude_sparse_pvalues, get_log_info, mask_zeros_as_nan, run_two_group_test
 import warnings
 from scipy import sparse
 import gseapy as gp
@@ -280,8 +280,10 @@ class AnalysisMixin:
                 group1_mean = np.nanmean(data1, axis=0)
                 group2_mean = np.nanmean(data2, axis=0)
 
-                # Identify zeros or NaNs in either group
-                mask_invalid = (group1_mean == 0) | (group2_mean == 0) | np.isnan(group1_mean) | np.isnan(group2_mean)
+                # Identify NaNs in either group (and zero means on linear data; on a log layer 0 is a real value)
+                mask_invalid = np.isnan(group1_mean) | np.isnan(group2_mean)
+                if not _layer_is_log:
+                    mask_invalid |= (group1_mean == 0) | (group2_mean == 0)
 
                 if _layer_is_log:
                     if _base_val in ("10",):
@@ -307,12 +309,12 @@ class AnalysisMixin:
                     print(f"{format_log_prefix('info',2)} {n_invalid} proteins were not comparable (zero or NaN mean in one group).")
 
         elif fold_change_mode == 'pairwise_median':
-            mask_invalid = ( # Detect invalid features (any 0 or NaN in either group)
-                np.any((data1 == 0) | np.isnan(data1), axis=0) |
-                np.any((data2 == 0) | np.isnan(data2), axis=0)
-            )
+            # Detect invalid features (any NaN in either group; also any 0 on linear data)
+            mask_invalid = np.any(np.isnan(data1), axis=0) | np.any(np.isnan(data2), axis=0)
+            if not _layer_is_log:
+                mask_invalid |= np.any(data1 == 0, axis=0) | np.any(data2 == 0, axis=0)
             # Compute median pairwise log2FC
-            log2fc_vals = utils.pairwise_log2fc(data1, data2)
+            log2fc_vals = utils.pairwise_log2fc(data1, data2, _layer_is_log, _log_base)
             log2fc_vals[mask_invalid] = np.nan # Mark invalid features as NaN
             n_invalid = np.sum(mask_invalid)
             if n_invalid > 0:
@@ -336,14 +338,17 @@ class AnalysisMixin:
             pep_data1 = np.asarray(utils.get_adata_layer(pdata_case1.pep, actual_layer))
             pep_data2 = np.asarray(utils.get_adata_layer(pdata_case2.pep, actual_layer))
 
-            # Detect invalid peptides (any 0 or NaN in either group)
-            mask_invalid_pep = (
-                np.any((pep_data1 == 0) | np.isnan(pep_data1), axis=0) |
-                np.any((pep_data2 == 0) | np.isnan(pep_data2), axis=0)
-            )
+            # Log base / pseudocount of the peptide layer actually used; zeros are missing values
+            _pep_is_log = utils.infer_layer_is_log(actual_layer, pdata_case1.pep)
+            _, _pep_base, _pep_pc = get_log_info(pdata_case1.pep, actual_layer, _pep_is_log)
+            pep_data1 = mask_zeros_as_nan(pep_data1, _pep_is_log, _pep_base, _pep_pc)
+            pep_data2 = mask_zeros_as_nan(pep_data2, _pep_is_log, _pep_base, _pep_pc)
+
+            # Detect invalid peptides (any NaN in either group; also any 0 on linear data)
+            mask_invalid_pep = np.any(np.isnan(pep_data1), axis=0) | np.any(np.isnan(pep_data2), axis=0)
 
             # Compute per-peptide pairwise log2FCs
-            pep_log2fc = utils.pairwise_log2fc(pep_data1, pep_data2)
+            pep_log2fc = utils.pairwise_log2fc(pep_data1, pep_data2, _pep_is_log, _pep_base)
             pep_log2fc[mask_invalid_pep] = np.nan  # mark invalids
 
             n_invalid_pep = np.sum(mask_invalid_pep)
@@ -388,24 +393,9 @@ class AnalysisMixin:
             pvals, stats = lim['p_value'], lim['t']
             print_limma_summary(lim)
         else:
-            pvals = []
-            stats = []
-            for i in range(data1.shape[1]):
-                x1, x2 = data1[:, i], data2[:, i]
-                try:
-                    with warnings.catch_warnings():
-                        warnings.simplefilter("ignore")  # all-NaN / tiny groups give NaN p-values
-                        if method == 'ttest':
-                            res = ttest_ind(x1, x2, equal_var=equal_var, nan_policy='omit')
-                        elif method == 'mannwhitneyu':
-                            res = mannwhitneyu(x1, x2, alternative='two-sided')
-                        elif method == 'wilcoxon':
-                            res = wilcoxon(x1, x2)
-                    pvals.append(res.pvalue)
-                    stats.append(res.statistic)
-                except Exception as e:
-                    pvals.append(np.nan)
-                    stats.append(np.nan)
+            results = [run_two_group_test(data1[:, i], data2[:, i], method, equal_var) for i in range(data1.shape[1])]
+            pvals = [r[0] for r in results]
+            stats = [r[1] for r in results]
 
         # --- Compile results ---
         var = self.prot.var.copy()
