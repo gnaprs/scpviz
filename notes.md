@@ -7,6 +7,13 @@
 2. conda activate scpviz-docs
 3. mkdocs serve
 
+# regenerate plot figures (docs/assets/plots/*.png)
+Needs scpviz's full deps, so use the dev env (`py311-dev`), not `scpviz-docs`:
+1. `python docs/generate_plot_figures.py` (add `--skip-umap` to skip the single-cell figures)
+2. The docs drift check runs at the end and prints warnings (never fails): figures not used in `docs/tutorials/plotting/*.md`, pages pointing at missing figures, and public `plot_*` / `mark_*` / `add_*` functions missing from the gallery (`plotting/index.md`) or without a code example.
+3. Run it alone with `python docs/generate_plot_figures.py --check-docs` (no figures generated). Clear any warnings before merging into main. Intentional gaps go in `_GALLERY_EXEMPT` in the script.
+4. New plot function: add its figure to the script, a card in the `plotting/index.md` gallery, and a code section on the matching topic page.
+
 # run coverage tests
 1. open powershell
 2. pytest --cov=src/scpviz --cov-branch --cov-report=xml:htmlcov/coverage.xml --cov-report=html:htmlcov --cov-report=term-missing tests/

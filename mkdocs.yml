@@ -114,7 +114,13 @@ nav:
           - 1. Importing Data: tutorials/importing.md
           - 2. Filtering: tutorials/filtering.md
           - 3. Imputation + Normalization: tutorials/imputation.md
-          - 4. Plotting: tutorials/plotting.md
+          - 4. Plotting:
+              - Overview: tutorials/plotting/index.md
+              - QC and Abundance: tutorials/plotting/qc-abundance.md
+              - Dimension Reduction: tutorials/plotting/dimension-reduction.md
+              - Correlation and Heatmaps: tutorials/plotting/heatmaps.md
+              - Volcano Plots: tutorials/plotting/volcano.md
+              - Sets and Utilities: tutorials/plotting/sets.md
           - 5. Differential Expression: tutorials/de.md
           - 6. Enrichment + Networks: tutorials/enrichment.md
   - API reference:

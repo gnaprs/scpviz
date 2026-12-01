@@ -5,6 +5,10 @@ Run from the repo root:
     conda activate py311-dev
     python docs/generate_plot_figures.py
     python docs/generate_plot_figures.py --skip-umap   # skips SC import, directlfq, plot_umap*.png, and plot_*_sc.png
+    python docs/generate_plot_figures.py --check-docs  # only run the docs drift check (no figures generated)
+
+After generating, a non-breaking drift check warns about saved figures not used in
+``docs/tutorials/plotting/*.md``, missing figures, and public plot functions absent from the gallery.
 
 On Windows, if you see ``UnicodeEncodeError`` from console logging, run with UTF-8 output, for example:
     ``$env:PYTHONIOENCODING='utf-8'; python docs/generate_plot_figures.py``
@@ -44,7 +48,9 @@ Note: ``sc_treatment_hct116.png`` is a user-supplied overlay example (not genera
 from __future__ import annotations
 
 import argparse
+import inspect
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -463,6 +469,49 @@ def _single_cell_supplement_figures(pdata_sc: pAnnData, umap_kw: dict) -> None:
     scplt.plot_raincloud(ax, pdata_sc, classes=classes_sc, color=sc_rain)
     plt.savefig(OUT / "plot_raincloud_sc.png", dpi=DPI, bbox_inches="tight")
     plt.close("all")
+
+
+# Public plotting functions that intentionally have no gallery entry.
+_GALLERY_EXEMPT = {
+    "plot_volcano_adata",
+    "plot_abundance_2D",
+    "plot_enrichment_svg",
+}
+
+
+def check_docs_coverage() -> int:
+    """Warn (never fail) when the plotting tutorial and saved figures drift apart.
+
+    Checks ``docs/tutorials/plotting/*.md`` against ``docs/assets/plots/*.png`` and the
+    public ``plot_*`` / ``mark_*`` / ``add_*`` functions in ``scpviz.plotting``.
+
+    Returns:
+        int: Number of warnings printed.
+    """
+    warn = scutils.format_log_prefix("warn")
+    pages = {p.name: p.read_text(encoding="utf-8") for p in (REPO / "docs" / "tutorials" / "plotting").glob("*.md")}
+    all_text = chr(10).join(pages.values())
+    gallery = pages.get("index.md", "")
+    msgs = []
+
+    saved = {p.name for p in OUT.glob("*.png")}
+    used = set(re.findall(r"assets/plots/([\w.\-]+\.png)", all_text))
+    msgs += [f"figure saved but not used in docs: {n}" for n in sorted(saved - used)]
+    msgs += [f"docs reference a missing figure: {n}" for n in sorted(used - saved)]
+
+    funcs = [
+        n for n, f in inspect.getmembers(scplt, inspect.isfunction)
+        if n.startswith(("plot_", "mark_", "add_"))
+        and f.__module__.startswith("scpviz.plotting")
+        and n not in _GALLERY_EXEMPT
+    ]
+    msgs += [f"public function missing from the gallery (index.md): {n}" for n in funcs if not re.search(rf"\b{n}\b", gallery)]
+    msgs += [f"public function has no tutorial section/code: {n}" for n in funcs if not re.search(rf"\b{n}\(", all_text)]
+
+    for m in msgs:
+        print(f"{warn} docs drift: {m}")
+    print(f"Docs drift check: {len(msgs)} warning(s)." if msgs else "Docs drift check: OK.")
+    return len(msgs)
 
 
 def main(*, skip_umap: bool = False) -> None:
@@ -1206,6 +1255,7 @@ def main(*, skip_umap: bool = False) -> None:
         print(f"{scutils.format_log_prefix('warn')} Skipping plot_upset_styled: need >=4 upset keys, got {keys!r}")
 
     print(f"\nDone. Figures saved to {OUT}/")
+    check_docs_coverage()
 
 
 if __name__ == "__main__":
@@ -1215,5 +1265,13 @@ if __name__ == "__main__":
         action="store_true",
         help="Skip single-cell import, directlfq normalization, and plot_umap (much faster).",
     )
+    parser.add_argument(
+        "--check-docs",
+        action="store_true",
+        help="Only run the docs drift check (no figures generated).",
+    )
     args = parser.parse_args()
-    main(skip_umap=args.skip_umap)
+    if args.check_docs:
+        check_docs_coverage()
+    else:
+        main(skip_umap=args.skip_umap)

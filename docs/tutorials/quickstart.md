@@ -323,7 +323,7 @@ plt.show()
 <figcaption>Boxgrid panel with pairwise significance brackets.</figcaption>
 </figure>
 
-See the [Plotting tutorial — Significance brackets](plotting.md#boxgrid-significance) for multi-pair comparisons, `sig_pairs=True` when only two groups exist, and further options.
+See the [Plotting tutorial — Significance brackets](plotting/qc-abundance.md#boxgrid-significance) for multi-pair comparisons, `sig_pairs=True` when only two groups exist, and further options.
 
 
 ---
@@ -364,7 +364,7 @@ ax = scplt.plot_cv(ax, pdata_filtered, classes=["cellline","condition"])
 </div>
 
 !!! note
-    Refer to the [plotting](plotting.md) tutorial for more advanced plotting options.
+    Refer to the [plotting](plotting/index.md) tutorial for more advanced plotting options.
 
 ---
 
@@ -589,4 +589,4 @@ For a complete workflow — from importing data to enrichment and network analys
 - Explore normalization and imputation options in [Normalization & Imputation](imputation.md).  
 - Learn about differential expression and volcano plots in [Differential Expression](de.md).  
 - Perform functional and PPI enrichment in [STRING Enrichment](enrichment.md).  
-- See advanced visualization techniques in the [Plotting Tutorial](plotting.md).
+- See advanced visualization techniques in the [Plotting Tutorial](plotting/index.md).

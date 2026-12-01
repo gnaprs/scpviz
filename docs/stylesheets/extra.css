@@ -10,3 +10,21 @@
   height: 4%;
   width: 4%;
 }
+/* Plot gallery: uniform, compact thumbnail frames */
+.grid.cards.gallery img {
+  height: 130px;
+  width: auto;
+  max-width: 100%;
+  display: block;
+  margin: 0 auto;
+  object-fit: contain;
+  padding: 4px;
+  background: #fff;
+  border: 1px solid var(--md-default-fg-color--lightest);
+  border-radius: 4px;
+}
+
+/* Recipe tabs: keep code and figure side by side, figure centered */
+.tabbed-content .grid > p {
+  text-align: center;
+}

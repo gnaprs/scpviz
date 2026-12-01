@@ -63,7 +63,7 @@ H .-> I
 - Normalize intensities by global scale, reference features, or other strategies.
 - Summarize imputation statistics stored in `pdata.stats`.
 
-### 4. [Plotting](plotting.md)
+### 4. [Plotting](plotting/index.md)
 - Visualize abundance distributions with violin/box/strip plots.
 - Run PCA/UMAP embeddings with flexible coloring options.
 - Generate heatmaps and clustermaps with class annotations.

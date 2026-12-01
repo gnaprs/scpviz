@@ -168,7 +168,7 @@ graph TB
     - [Importing and Exporting Data](../tutorials/importing.md)
     - [Filtering ](../tutorials/filtering.md)  
     - [Imputation + Normalization](../tutorials/imputation.md)  
-    - [Plotting](../tutorials/plotting.md)
+    - [Plotting](../tutorials/plotting/index.md)
     - [Differential Expression](../tutorials/de.md)  
     - [Enrichment + Networks](../tutorials/enrichment.md)  
 
