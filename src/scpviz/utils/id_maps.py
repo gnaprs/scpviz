@@ -28,6 +28,11 @@ _UNIPROT_IDMAPPING_RUN_URL = "https://rest.uniprot.org/idmapping/run"
 _UNIPROT_ACCESSIONS_MAX = 100
 _UNIPROT_STREAM_QUERY_MAX = 50
 _UNIPROT_TIMEOUT = 30
+# Transient-failure retry: HTTP statuses retried, max retries, exponential backoff base/cap (s).
+_UNIPROT_RETRY_STATUS = frozenset({429, 500, 502, 503, 504})
+_UNIPROT_RETRY_MAX = 4
+_UNIPROT_BACKOFF_BASE = 2
+_UNIPROT_BACKOFF_CAP = 60
 _UNIPROT_ACC_RE = re.compile(
     r"^(?:[OPQ][0-9][A-Z0-9]{3}[0-9]|"
     r"[A-NR-Z][0-9][A-Z][A-Z0-9]{2}[0-9](?:[A-Z][A-Z0-9]{2}[0-9])?)"
@@ -62,6 +67,12 @@ def get_uniprot_fields_worker(
     Raises:
         ValueError: If `query_type` is unknown or the data source cannot be resolved.
 
+    Note:
+        Transient failures (HTTP 429/500/502/503/504, connection errors,
+        timeouts) are retried up to `_UNIPROT_RETRY_MAX` times with exponential
+        backoff, honoring an integer `Retry-After` header (capped at
+        `_UNIPROT_BACKOFF_CAP` seconds). Other HTTP errors are not retried.
+
     !!! info
         - This function is intended as a **worker** and is usually called by
           `get_uniprot_fields`.
@@ -77,8 +88,31 @@ def get_uniprot_fields_worker(
     fields_param = ",".join(search_fields)
     format_type = "tsv"
 
+    def _request(method: str, url: str, **kwargs):
+        """HTTP call (method is 'get' or 'post') with retry/backoff on transient failures."""
+        for attempt in range(_UNIPROT_RETRY_MAX + 1):
+            try:
+                resp = getattr(requests, method)(url, timeout=_UNIPROT_TIMEOUT, **kwargs)
+            except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
+                if attempt == _UNIPROT_RETRY_MAX:
+                    raise
+                reason, retry_after = type(e).__name__, None
+            else:
+                if resp.status_code not in _UNIPROT_RETRY_STATUS or attempt == _UNIPROT_RETRY_MAX:
+                    return resp
+                reason, retry_after = f"HTTP {resp.status_code}", resp.headers.get("Retry-After")
+            try:
+                wait = min(float(int(str(retry_after).strip())), _UNIPROT_BACKOFF_CAP)
+            except ValueError:
+                wait = min(_UNIPROT_BACKOFF_BASE * 2 ** attempt, _UNIPROT_BACKOFF_CAP)
+            print(
+                f"{format_log_prefix('warn')} UniProt returned {reason}; "
+                f"retrying in {wait:g} s (attempt {attempt + 1}/{_UNIPROT_RETRY_MAX})"
+            )
+            time.sleep(wait)
+
     def _get_tsv(url: str, params: dict, n_ids: int) -> pd.DataFrame:
-        results = requests.get(url, params=params, timeout=_UNIPROT_TIMEOUT)
+        results = _request("get", url, params=params)
         results.raise_for_status()
         if not results.text.strip():
             if verbose:
@@ -143,15 +177,14 @@ def get_uniprot_fields_worker(
     def resolve_uniprot_redirects(accessions, from_db='UniProtKB_AC-ID', to_db='UniProtKB'):
         data = {'from': from_db, 'to': to_db, 'ids': ','.join(accessions)}
 
-        res = requests.post(_UNIPROT_IDMAPPING_RUN_URL, data=data, timeout=_UNIPROT_TIMEOUT)
+        res = _request("post", _UNIPROT_IDMAPPING_RUN_URL, data=data)
         res.raise_for_status()
         job_id = res.json()['jobId']
 
         # Poll until job is complete
         while True:
-            status = requests.get(
-                f"https://rest.uniprot.org/idmapping/status/{job_id}",
-                timeout=_UNIPROT_TIMEOUT,
+            status = _request(
+                "get", f"https://rest.uniprot.org/idmapping/status/{job_id}"
             ).json()
             if status.get("jobStatus") == "RUNNING":
                 time.sleep(1)
@@ -159,9 +192,8 @@ def get_uniprot_fields_worker(
                 break
 
         # Get results
-        results = requests.get(
-            f"https://rest.uniprot.org/idmapping/uniprotkb/results/{job_id}",
-            timeout=_UNIPROT_TIMEOUT,
+        results = _request(
+            "get", f"https://rest.uniprot.org/idmapping/uniprotkb/results/{job_id}"
         ).json()
         mapping = {item['from']: item['to']['primaryAccession'] for item in results.get('results', [])}
         return mapping
@@ -258,6 +290,12 @@ def get_uniprot_fields(
     Returns:
         df (pandas.DataFrame): DataFrame containing UniProt metadata for the input proteins.
 
+    Note:
+        Rate-limited or failing requests are retried with backoff inside
+        `get_uniprot_fields_worker`. If accession-shaped IDs are still absent
+        from the result, a single warning gives the count and first few IDs;
+        the returned DataFrame is partial in that case.
+
     Example:
         Query UniProt for a small set of proteins:
             ```python
@@ -314,7 +352,13 @@ def get_uniprot_fields(
                 batch_df = _u.standardize_uniprot_columns(batch_df)
             all_results.append(batch_df)
         except requests.exceptions.RequestException as e:
-            if len(batch) > 1:
+            # Transient errors were already retried with backoff in the worker; halving would
+            # only multiply the waits, so drop the batch (reported by the missing-ID warning).
+            status = getattr(getattr(e, "response", None), "status_code", None)
+            retried = status in _UNIPROT_RETRY_STATUS or isinstance(
+                e, (requests.exceptions.ConnectionError, requests.exceptions.Timeout)
+            )
+            if len(batch) > 1 and not retried:
                 mid = max(1, len(batch) // 2)
                 print(
                     f"{format_log_prefix('warn')} Failed batch {label} ({len(batch)} proteins): {e}. "
@@ -329,6 +373,22 @@ def get_uniprot_fields(
 
     for i, batch in enumerate(batches, start=1):
         _fetch_batch(batch, str(i))
+
+    id_col = "accession" if standardize else "Entry"
+    returned = {
+        str(x).strip().upper()
+        for r in all_results if r is not None and id_col in r.columns
+        for x in r[id_col].dropna()
+    }
+    requested = list(dict.fromkeys(
+        str(i).strip().upper() for i in prot_list if _UNIPROT_ACC_RE.match(str(i).strip())
+    ))
+    missing = [i for i in requested if i not in returned]
+    if missing:
+        print(
+            f"{format_log_prefix('warn')} {len(missing):,} of {len(requested):,} requested IDs "
+            f"not returned by UniProt (e.g. {', '.join(missing[:5])})"
+        )
 
     if not all_results:
         if verbose:

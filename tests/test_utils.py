@@ -2039,3 +2039,151 @@ class TestResolveInputLayer:
     def test_fallback_when_key_missing(self):
         adata = self._make_adata()
         assert utils.resolve_input_layer(adata, "X") == "X_raw"
+
+# ---------------------------------------------------------------------------
+# UniProt retry/backoff and missing-ID warning (no network)
+# ---------------------------------------------------------------------------
+import requests
+from scpviz.utils import id_maps as _id_maps
+
+
+class _FakeResp:
+    def __init__(self, status=200, text="", headers=None):
+        self.status_code = status
+        self.text = text
+        self.headers = headers or {}
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise requests.exceptions.HTTPError(f"{self.status_code} error", response=self)
+
+
+def _tsv(ids):
+    return "Entry\tEntry Name\n" + "".join(f"{i}\t{i}_HUMAN\n" for i in ids)
+
+
+@pytest.fixture
+def uniprot_net(monkeypatch):
+    """Patch id_maps requests.get/time.sleep; script = {id_tuple_or_'*': [responses...]}."""
+    state = {"calls": [], "sleeps": [], "script": {}}
+
+    def fake_get(url, params=None, timeout=None):
+        ids = tuple(params["accessions"].split(","))
+        state["calls"].append(ids)
+        queue = state["script"].get(ids) or state["script"].get("*")
+        resp = queue.pop(0) if len(queue) > 1 else queue[0]
+        if isinstance(resp, str):  # "ok" -> TSV for the requested IDs
+            return _FakeResp(200, _tsv(ids))
+        return resp
+
+    monkeypatch.setattr(_id_maps.requests, "get", fake_get)
+    monkeypatch.setattr(_id_maps.time, "sleep", lambda s: state["sleeps"].append(s))
+    return state
+
+
+def _run_uniprot(ids, **kw):
+    return utils.get_uniprot_fields(ids, search_fields=["id"], verbose=False, **kw)
+
+
+def test_uniprot_success_no_sleep_no_warning(uniprot_net, capsys):
+    uniprot_net["script"]["*"] = ["ok"]
+    df = _run_uniprot(["P40925", "P40926"])
+    out = capsys.readouterr().out
+    assert sorted(df["accession"]) == ["P40925", "P40926"]
+    assert uniprot_net["sleeps"] == []
+    assert "retrying" not in out and "not returned" not in out
+
+
+def test_uniprot_429_then_ok_honors_retry_after(uniprot_net, capsys):
+    uniprot_net["script"]["*"] = [_FakeResp(429, headers={"Retry-After": "7"}), "ok"]
+    df = _run_uniprot(["P40925"])
+    out = capsys.readouterr().out
+    assert list(df["accession"]) == ["P40925"]
+    assert uniprot_net["sleeps"] == [7]
+    assert "429" in out and "retrying in 7 s (attempt 1/" in out
+    assert len(uniprot_net["calls"]) == 2
+
+
+def test_uniprot_retry_after_capped_and_date_falls_back(uniprot_net):
+    uniprot_net["script"]["*"] = [
+        _FakeResp(429, headers={"Retry-After": "9999"}),
+        _FakeResp(429, headers={"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}),
+        "ok",
+    ]
+    _run_uniprot(["P40925"])
+    assert uniprot_net["sleeps"] == [_id_maps._UNIPROT_BACKOFF_CAP, 4]
+
+
+def test_uniprot_503_exponential_backoff(uniprot_net):
+    uniprot_net["script"]["*"] = [_FakeResp(503), _FakeResp(503), _FakeResp(503), "ok"]
+    df = _run_uniprot(["P40925"])
+    assert list(df["accession"]) == ["P40925"]
+    assert uniprot_net["sleeps"] == [2, 4, 8]
+
+
+def test_uniprot_connection_error_retried(uniprot_net, monkeypatch):
+    seq = [requests.exceptions.ConnectionError("boom"), "ok"]
+
+    def flaky_get(url, params=None, timeout=None):
+        item = seq.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return _FakeResp(200, _tsv(params["accessions"].split(",")))
+
+    monkeypatch.setattr(_id_maps.requests, "get", flaky_get)
+    df = _run_uniprot(["P40925"])
+    assert list(df["accession"]) == ["P40925"]
+    assert uniprot_net["sleeps"] == [2]
+
+
+@pytest.mark.parametrize("status", [400, 404])
+def test_uniprot_non_transient_not_retried(uniprot_net, status):
+    uniprot_net["script"]["*"] = [_FakeResp(status)]
+    _run_uniprot(["P40925"])
+    assert uniprot_net["sleeps"] == []
+    assert uniprot_net["calls"] == [("P40925",)]
+
+
+def test_uniprot_persistent_429_reports_missing(uniprot_net, monkeypatch, capsys):
+    monkeypatch.setattr(_id_maps, "_UNIPROT_RETRY_MAX", 2)
+    uniprot_net["script"]["*"] = [_FakeResp(429)]
+    df = _run_uniprot(["P40925", "P40926"])
+    out = capsys.readouterr().out
+    assert df.empty
+    assert uniprot_net["sleeps"][:2] == [2, 4]
+    assert "2 of 2 requested IDs not returned by UniProt" in out
+    assert "P40925" in out and "P40926" in out
+    # already retried in the worker -> batch is not halved (no multiplied waits)
+    assert len(uniprot_net["calls"]) == 3 and uniprot_net["sleeps"] == [2, 4]
+    assert "Retrying as two smaller batches" not in out
+
+
+def test_uniprot_non_transient_error_still_halves(uniprot_net, capsys):
+    uniprot_net["script"][("P40925", "P40926")] = [_FakeResp(400)]
+    uniprot_net["script"]["*"] = ["ok"]
+    df = _run_uniprot(["P40925", "P40926"])
+    out = capsys.readouterr().out
+    assert sorted(df["accession"]) == ["P40925", "P40926"]
+    assert "Retrying as two smaller batches" in out
+    assert uniprot_net["sleeps"] == []
+
+
+@pytest.mark.parametrize("standardize,col", [(True, "accession"), (False, "Entry")])
+def test_uniprot_missing_warning_only_when_incomplete(uniprot_net, monkeypatch, capsys, standardize, col):
+    monkeypatch.setattr(_id_maps, "_UNIPROT_RETRY_MAX", 1)
+    uniprot_net["script"][("P40925",)] = ["ok"]
+    uniprot_net["script"][("P40926",)] = [_FakeResp(429)]
+    df = utils.get_uniprot_fields(
+        ["P40925", "P40926"], search_fields=["id"], batch_size=1,
+        verbose=False, standardize=standardize,
+    )
+    out = capsys.readouterr().out
+    assert list(df[col]) == ["P40925"]
+    assert "1 of 2 requested IDs not returned by UniProt (e.g. P40926)" in out
+
+    uniprot_net["script"][("P40926",)] = ["ok"]
+    utils.get_uniprot_fields(
+        ["P40925", "P40926"], search_fields=["id"], batch_size=1,
+        verbose=False, standardize=standardize,
+    )
+    assert "not returned" not in capsys.readouterr().out
